@@ -10,6 +10,11 @@ const DB_PORT = '3306';
 const DB_NAME = 'u82295';
 const DB_USER = 'u82295';
 const DB_PASSWORD = '7819341';
+const FLASH_ERRORS_COOKIE = 'task4_flash_errors';
+const FLASH_VALUES_COOKIE = 'task4_flash_values';
+const FLASH_SUCCESS_COOKIE = 'task4_flash_success';
+const FLASH_DB_ERROR_COOKIE = 'task4_flash_db_error';
+const PERSISTENT_VALUES_COOKIE = 'task4_persistent_values';
 
 $availableLanguages = [
     'Pascal',
@@ -31,7 +36,7 @@ $genderOptions = [
     'female' => 'Женский',
 ];
 
-$values = [
+$emptyValues = [
     'full_name' => '',
     'phone' => '',
     'email' => '',
@@ -55,6 +60,75 @@ function stringLength(string $value): int
     return strlen($value);
 }
 
+function setCookieValue(string $name, string $value, int $expires): void
+{
+    setcookie($name, $value, [
+        'expires' => $expires,
+        'path' => '/',
+        'httponly' => false,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function setCookieArray(string $name, array $value, int $expires): void
+{
+    setCookieValue($name, json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $expires);
+}
+
+function getCookieArray(string $name): ?array
+{
+    if (!isset($_COOKIE[$name])) {
+        return null;
+    }
+
+    $decoded = json_decode((string) $_COOKIE[$name], true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function clearCookie(string $name): void
+{
+    setCookieValue($name, '', time() - 3600);
+    unset($_COOKIE[$name]);
+}
+
+function redirectToForm(): never
+{
+    header('Location: ' . strtok((string) $_SERVER['REQUEST_URI'], '?'));
+    exit();
+}
+
+$values = $emptyValues;
+$persistentValues = getCookieArray(PERSISTENT_VALUES_COOKIE);
+if (is_array($persistentValues)) {
+    $values = array_merge($values, $persistentValues);
+    $values['languages'] = is_array($persistentValues['languages'] ?? null) ? array_values(array_map('strval', $persistentValues['languages'])) : [];
+    $values['contract_accepted'] = !empty($persistentValues['contract_accepted']);
+}
+
+$flashValues = getCookieArray(FLASH_VALUES_COOKIE);
+if (is_array($flashValues)) {
+    $values = array_merge($values, $flashValues);
+    $values['languages'] = is_array($flashValues['languages'] ?? null) ? array_values(array_map('strval', $flashValues['languages'])) : $values['languages'];
+    $values['contract_accepted'] = !empty($flashValues['contract_accepted']);
+    clearCookie(FLASH_VALUES_COOKIE);
+}
+
+$flashErrors = getCookieArray(FLASH_ERRORS_COOKIE);
+if (is_array($flashErrors)) {
+    $errors = $flashErrors;
+    clearCookie(FLASH_ERRORS_COOKIE);
+}
+
+if (isset($_COOKIE[FLASH_SUCCESS_COOKIE])) {
+    $successMessage = (string) $_COOKIE[FLASH_SUCCESS_COOKIE];
+    clearCookie(FLASH_SUCCESS_COOKIE);
+}
+
+if (isset($_COOKIE[FLASH_DB_ERROR_COOKIE])) {
+    $dbError = (string) $_COOKIE[FLASH_DB_ERROR_COOKIE];
+    clearCookie(FLASH_DB_ERROR_COOKIE);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $values['full_name'] = trim((string) ($_POST['full_name'] ?? ''));
     $values['phone'] = trim((string) ($_POST['phone'] ?? ''));
@@ -63,7 +137,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $values['gender'] = trim((string) ($_POST['gender'] ?? ''));
     $values['languages'] = array_values(array_unique(array_map('strval', $_POST['languages'] ?? [])));
     $values['biography'] = trim((string) ($_POST['biography'] ?? ''));
-    $values['contract_accepted'] = isset($_POST['contract_accepted']);
+    $values['contract_accepted'] = isset($_POST['contract_accepted']) && preg_match('/^1$/', (string) $_POST['contract_accepted']) === 1;
+    $genderPattern = '/^(male|female)$/';
+    $languagePattern = '/^(Pascal|C|C\+\+|JavaScript|PHP|Python|Java|Haskell|Clojure|Prolog|Scala|Go)$/';
 
     if ($values['full_name'] === '') {
         $errors['full_name'] = 'Укажите ФИО.';
@@ -76,19 +152,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($values['phone'] === '') {
         $errors['phone'] = 'Укажите телефон.';
     } elseif (!preg_match('/^\+?[0-9\s\-()]{7,20}$/', $values['phone'])) {
-        $errors['phone'] = 'Телефон должен содержать от 7 до 20 допустимых символов.';
+        $errors['phone'] = 'Телефон должен содержать только цифры, пробелы, круглые скобки, дефис и необязательный плюс в начале.';
     }
 
     if ($values['email'] === '') {
         $errors['email'] = 'Укажите e-mail.';
-    } elseif (!filter_var($values['email'], FILTER_VALIDATE_EMAIL)) {
-        $errors['email'] = 'Введите корректный e-mail.';
+    } elseif (!preg_match('/^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}$/i', $values['email'])) {
+        $errors['email'] = 'E-mail может содержать латинские буквы, цифры и символы . _ % + - до знака @.';
     } elseif (stringLength($values['email']) > 255) {
         $errors['email'] = 'E-mail не должен превышать 255 символов.';
     }
 
     if ($values['birth_date'] === '') {
         $errors['birth_date'] = 'Укажите дату рождения.';
+    } elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $values['birth_date'])) {
+        $errors['birth_date'] = 'Дата рождения должна быть в формате ГГГГ-ММ-ДД.';
     } else {
         $birthDate = DateTimeImmutable::createFromFormat('Y-m-d', $values['birth_date']);
         $birthDateErrors = DateTimeImmutable::getLastErrors();
@@ -110,7 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    if (!array_key_exists($values['gender'], $genderOptions)) {
+    if (preg_match($genderPattern, $values['gender']) !== 1 || !array_key_exists($values['gender'], $genderOptions)) {
         $errors['gender'] = 'Выберите допустимый пол.';
     }
 
@@ -118,8 +196,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors['languages'] = 'Выберите хотя бы один любимый язык программирования.';
     } else {
         foreach ($values['languages'] as $language) {
-            if (!in_array($language, $availableLanguages, true)) {
-                $errors['languages'] = 'Список языков содержит недопустимое значение.';
+            if (preg_match($languagePattern, $language) !== 1 || !in_array($language, $availableLanguages, true)) {
+                $errors['languages'] = 'Можно выбирать только языки из предложенного списка.';
                 break;
             }
         }
@@ -129,10 +207,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors['biography'] = 'Напишите биографию.';
     } elseif (stringLength($values['biography']) > 2000) {
         $errors['biography'] = 'Биография не должна превышать 2000 символов.';
+    } elseif (!preg_match('/^[\p{L}\p{N}\s.,!?;:()"«»\'\-\/]+$/u', $values['biography'])) {
+        $errors['biography'] = 'Биография может содержать буквы, цифры, пробелы и знаки препинания . , ! ? ; : ( ) " « » - /';
     }
 
     if (!$values['contract_accepted']) {
         $errors['contract_accepted'] = 'Необходимо ознакомиться с контрактом.';
+    }
+
+    if ($errors !== []) {
+        setCookieArray(FLASH_ERRORS_COOKIE, $errors, 0);
+        setCookieArray(FLASH_VALUES_COOKIE, $values, 0);
+        redirectToForm();
     }
 
     if ($errors === []) {
@@ -187,23 +273,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $pdo->commit();
 
-            $successMessage = 'Данные успешно сохранены.';
-            $values = [
-                'full_name' => '',
-                'phone' => '',
-                'email' => '',
-                'birth_date' => '',
-                'gender' => '',
-                'languages' => [],
-                'biography' => '',
-                'contract_accepted' => false,
-            ];
+            setCookieArray(PERSISTENT_VALUES_COOKIE, $values, time() + 31536000);
+            setCookieValue(FLASH_SUCCESS_COOKIE, 'Данные успешно сохранены.', 0);
+            clearCookie(FLASH_ERRORS_COOKIE);
+            clearCookie(FLASH_VALUES_COOKIE);
+            clearCookie(FLASH_DB_ERROR_COOKIE);
+            redirectToForm();
         } catch (Throwable $exception) {
             if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
 
-            $dbError = 'Не удалось сохранить данные: ' . $exception->getMessage();
+            setCookieArray(FLASH_VALUES_COOKIE, $values, 0);
+            setCookieValue(FLASH_DB_ERROR_COOKIE, 'Не удалось сохранить данные: ' . $exception->getMessage(), 0);
+            redirectToForm();
         }
     }
 }
@@ -218,7 +301,7 @@ function escape(string $value): string
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Задание 3 - Форма анкеты</title>
+    <title>Задание 4 - Форма анкеты</title>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -227,7 +310,7 @@ function escape(string $value): string
         <div class="card__header">
             <p class="eyebrow">Web / Backend</p>
             <h1>Анкета пользователя</h1>
-            <p class="subtitle">Форма с серверной валидацией и сохранением данных в MySQL / MariaDB.</p>
+            <p class="subtitle">Форма с валидацией на бэкенде, Cookies и сохранением данных в MySQL / MariaDB.</p>
         </div>
 
         <?php if ($successMessage !== null): ?>
@@ -236,6 +319,14 @@ function escape(string $value): string
 
         <?php if ($dbError !== null): ?>
             <div class="alert alert--error"><?php echo escape($dbError); ?></div>
+        <?php endif; ?>
+
+        <?php if ($errors !== []): ?>
+            <div class="alert alert--error">
+                <?php foreach ($errors as $error): ?>
+                    <div><?php echo escape((string) $error); ?></div>
+                <?php endforeach; ?>
+            </div>
         <?php endif; ?>
 
         <form action="" method="post" novalidate>
